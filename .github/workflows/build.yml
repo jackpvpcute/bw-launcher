@@ -1,0 +1,477 @@
+name: Build BW Launcher APK
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate project files
+        run: |
+          mkdir -p app/src/main/java/com/mini/bwlauncher
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "BWLauncher"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.4.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.mini.bwlauncher"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.mini.bwlauncher"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = true
+                      signingConfig = signingConfigs.getByName("debug")
+                      proguardFiles(
+                          getDefaultProguardFile("proguard-android-optimize.txt")
+                      )
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="false"
+                  android:hardwareAccelerated="true"
+                  android:icon="@android:drawable/sym_def_app_icon"
+                  android:label="BW Launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:clearTaskOnLaunch="true"
+                      android:excludeFromRecents="true"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:screenOrientation="portrait"
+                      android:stateNotNeeded="true"
+                      android:windowSoftInputMode="stateAlwaysHidden|adjustNothing">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/mini/bwlauncher/MainActivity.kt
+          package com.mini.bwlauncher
+
+          import android.app.Activity
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.ColorMatrix
+          import android.graphics.ColorMatrixColorFilter
+          import android.graphics.Paint
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.Editable
+          import android.text.TextUtils
+          import android.text.TextWatcher
+          import android.util.TypedValue
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.inputmethod.InputMethodManager
+          import android.widget.EditText
+          import android.widget.ImageView
+          import android.widget.LinearLayout
+          import android.widget.TextClock
+          import android.widget.TextView
+          import androidx.recyclerview.widget.GridLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import java.util.concurrent.Executors
+
+          data class AppItem(
+              val label: String,
+              val packageName: String,
+              val icon: Bitmap
+          )
+
+          class MainActivity : Activity() {
+
+              private val executor = Executors.newSingleThreadExecutor()
+              private var allApps: List<AppItem> = emptyList()
+
+              private lateinit var searchBox: EditText
+              private lateinit var adapter: AppAdapter
+
+              private val pkgReceiver = object : BroadcastReceiver() {
+                  override fun onReceive(context: Context?, intent: Intent?) {
+                      loadApps()
+                  }
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  window.statusBarColor = Color.BLACK
+                  window.navigationBarColor = Color.BLACK
+                  window.decorView.setBackgroundColor(Color.BLACK)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.BLACK)
+                      setPadding(dp(12), dp(20), dp(12), 0)
+                      isFocusableInTouchMode = true
+                  }
+
+                  val clock = TextClock(this).apply {
+                      format24Hour = "HH:mm"
+                      format12Hour = "HH:mm"
+                      setTextColor(Color.WHITE)
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f)
+                      setPadding(dp(4), 0, 0, 0)
+                  }
+
+                  val dateClock = TextClock(this).apply {
+                      format24Hour = "EEE, dd/MM"
+                      format12Hour = "EEE, dd/MM"
+                      setTextColor(Color.parseColor("#888888"))
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                      setPadding(dp(6), 0, 0, dp(12))
+                  }
+
+                  searchBox = EditText(this).apply {
+                      hint = "Tìm ứng dụng..."
+                      setHintTextColor(Color.parseColor("#666666"))
+                      setTextColor(Color.WHITE)
+                      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                      isSingleLine = true
+                      background = GradientDrawable().apply {
+                          setColor(Color.parseColor("#161616"))
+                          cornerRadius = dp(10).toFloat()
+                      }
+                      setPadding(dp(14), dp(10), dp(14), dp(10))
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          ViewGroup.LayoutParams.WRAP_CONTENT
+                      ).apply {
+                          bottomMargin = dp(10)
+                      }
+                      addTextChangedListener(object : TextWatcher {
+                          override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                          override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                              filterApps(s?.toString().orEmpty())
+                          }
+                          override fun afterTextChanged(s: Editable?) {}
+                      })
+                  }
+
+                  adapter = AppAdapter(
+                      onClick = { app ->
+                          val intent = packageManager.getLaunchIntentForPackage(app.packageName)
+                          if (intent != null) {
+                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              startActivity(intent)
+                              hideKeyboard()
+                              if (searchBox.text.isNotEmpty()) searchBox.setText("")
+                          }
+                      },
+                      onLongClick = { app ->
+                          val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                              data = Uri.parse("package:${app.packageName}")
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          startActivity(intent)
+                      }
+                  )
+
+                  val recyclerView = RecyclerView(this).apply {
+                      layoutManager = GridLayoutManager(this@MainActivity, 4)
+                      adapter = this@MainActivity.adapter
+                      itemAnimator = null
+                      setHasFixedSize(true)
+                      setItemViewCacheSize(40)
+                      overScrollMode = View.OVER_SCROLL_NEVER
+                      layoutParams = LinearLayout.LayoutParams(
+                          ViewGroup.LayoutParams.MATCH_PARENT,
+                          0,
+                          1f
+                      )
+                      addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                          override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                              if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
+                                  hideKeyboard()
+                              }
+                          }
+                      })
+                  }
+
+                  root.addView(clock)
+                  root.addView(dateClock)
+                  root.addView(searchBox)
+                  root.addView(recyclerView)
+                  setContentView(root)
+
+                  registerPackageChanges()
+                  loadApps()
+              }
+
+              @Suppress("UnspecifiedRegisterReceiverFlag")
+              private fun registerPackageChanges() {
+                  val filter = IntentFilter().apply {
+                      addAction(Intent.ACTION_PACKAGE_ADDED)
+                      addAction(Intent.ACTION_PACKAGE_REMOVED)
+                      addAction(Intent.ACTION_PACKAGE_REPLACED)
+                      addDataScheme("package")
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      registerReceiver(pkgReceiver, filter, Context.RECEIVER_EXPORTED)
+                  } else {
+                      registerReceiver(pkgReceiver, filter)
+                  }
+              }
+
+              @Suppress("DEPRECATION")
+              private fun loadApps() {
+                  val iconPx = dp(44)
+                  executor.execute {
+                      val pm = packageManager
+                      val queryIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                      val resolved = pm.queryIntentActivities(queryIntent, 0)
+
+                      val loaded = resolved
+                          .filter { it.activityInfo.packageName != packageName }
+                          .map { info ->
+                              val label = info.loadLabel(pm).toString().trim()
+                              val pkg = info.activityInfo.packageName
+                              val bwIcon = toGrayscaleBitmap(info.loadIcon(pm), iconPx)
+                              AppItem(label, pkg, bwIcon)
+                          }
+                          .distinctBy { it.packageName }
+                          .sortedBy { it.label.lowercase() }
+
+                      runOnUiThread {
+                          if (!isFinishing && !isDestroyed) {
+                              allApps = loaded
+                              filterApps(searchBox.text.toString())
+                          }
+                      }
+                  }
+              }
+
+              private fun toGrayscaleBitmap(drawable: Drawable, sizePx: Int): Bitmap {
+                  val raw = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                  val rawCanvas = Canvas(raw)
+                  drawable.setBounds(0, 0, sizePx, sizePx)
+                  drawable.draw(rawCanvas)
+
+                  val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+                  val outCanvas = Canvas(out)
+                  val cm = ColorMatrix().apply { setSaturation(0f) }
+                  val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                      colorFilter = ColorMatrixColorFilter(cm)
+                  }
+                  outCanvas.drawBitmap(raw, 0f, 0f, paint)
+                  raw.recycle()
+                  return out
+              }
+
+              private fun filterApps(query: String) {
+                  val q = query.trim().lowercase()
+                  val result = if (q.isEmpty()) {
+                      allApps
+                  } else {
+                      allApps.filter { it.label.lowercase().contains(q) }
+                  }
+                  adapter.update(result)
+              }
+
+              private fun hideKeyboard() {
+                  val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                  imm?.hideSoftInputFromWindow(searchBox.windowToken, 0)
+                  searchBox.clearFocus()
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onBackPressed() {
+                  if (searchBox.text.isNotEmpty()) {
+                      searchBox.setText("")
+                      hideKeyboard()
+                  }
+              }
+
+              override fun onDestroy() {
+                  try {
+                      unregisterReceiver(pkgReceiver)
+                  } catch (_: Exception) {
+                  }
+                  executor.shutdownNow()
+                  super.onDestroy()
+              }
+
+              private fun dp(value: Int): Int =
+                  (value * resources.displayMetrics.density).toInt()
+
+              inner class AppAdapter(
+                  private val onClick: (AppItem) -> Unit,
+                  private val onLongClick: (AppItem) -> Unit
+              ) : RecyclerView.Adapter<AppAdapter.VH>() {
+
+                  private var items: List<AppItem> = emptyList()
+
+                  fun update(newList: List<AppItem>) {
+                      items = newList
+                      notifyDataSetChanged()
+                  }
+
+                  inner class VH(
+                      val container: LinearLayout,
+                      val iconView: ImageView,
+                      val labelView: TextView
+                  ) : RecyclerView.ViewHolder(container)
+
+                  override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                      val container = LinearLayout(parent.context).apply {
+                          orientation = LinearLayout.VERTICAL
+                          gravity = Gravity.CENTER_HORIZONTAL
+                          setPadding(dp(4), dp(10), dp(4), dp(10))
+                          layoutParams = RecyclerView.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.WRAP_CONTENT
+                          )
+                      }
+
+                      val iconView = ImageView(parent.context).apply {
+                          val boxSize = dp(54)
+                          layoutParams = LinearLayout.LayoutParams(boxSize, boxSize)
+                          scaleType = ImageView.ScaleType.FIT_CENTER
+                          val pad = dp(6)
+                          setPadding(pad, pad, pad, pad)
+                          background = GradientDrawable().apply {
+                              setColor(Color.parseColor("#181818"))
+                              cornerRadius = dp(14).toFloat()
+                          }
+                      }
+
+                      val labelView = TextView(parent.context).apply {
+                          setTextColor(Color.parseColor("#D4D4D4"))
+                          setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                          maxLines = 1
+                          ellipsize = TextUtils.TruncateAt.END
+                          gravity = Gravity.CENTER
+                          layoutParams = LinearLayout.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.WRAP_CONTENT
+                          ).apply {
+                              topMargin = dp(6)
+                          }
+                      }
+
+                      container.addView(iconView)
+                      container.addView(labelView)
+                      return VH(container, iconView, labelView)
+                  }
+
+                  override fun onBindViewHolder(holder: VH, position: Int) {
+                      val item = items[position]
+                      holder.iconView.setImageBitmap(item.icon)
+                      holder.labelView.text = item.label
+                      holder.container.setOnClickListener { onClick(item) }
+                      holder.container.setOnLongClickListener {
+                          onLongClick(item)
+                          true
+                      }
+                  }
+
+                  override fun getItemCount(): Int = items.size
+              }
+          }
+          EOF
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APK
+        run: gradle assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BWLauncher-APK
+          path: app/build/outputs/apk/release/app-release.apk
